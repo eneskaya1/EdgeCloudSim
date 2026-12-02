@@ -55,7 +55,7 @@ public final class DeadlineStatsLogger {
 	private int[] total;          // tasks submitted after warm-up
 	private int[][] tierCount;    // [app][tier] tasks offloaded to each tier
 	private int[] rejected;       // rejected before offloading (VM capacity / bandwidth)
-	private int[] dropped;        // dropped by the orchestrator's admission control (ECT_FB_AC)
+	private int[] dropped;        // dropped by the orchestrator's admission control (ECT)
 	private int[] failed;         // failed after offloading (bandwidth / mobility / MAN)
 	private int[] completed;      // completed (on time or late)
 	private int[] onTime;         // completed within deadline

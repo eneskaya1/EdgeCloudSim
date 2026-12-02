@@ -60,6 +60,9 @@ import edu.boun.edgecloudsim.utils.SimUtils;
  *   (local edge < remote edge < cloud, i.e. least network resources);
  *   within a tier the VM with the smallest ECT wins. If no candidate is
  *   safely on time, the candidate with the smallest ECT is selected.
+ *   Estimates are corrected online with the learned estimation error per
+ *   tier, and a task whose best estimate misses its deadline is dropped
+ *   (admission control). See the variant list below for ablations.
  * Capacity definitions:
  *     requiredCapacity = predicted CPU % for task on VM type
  *     targetVmCapacity = 100 - current utilized CPU %
@@ -74,16 +77,19 @@ public class DeadlineEdgeOrchestrator extends EdgeOrchestrator {
 
 	/*
 	 * ECT variants (selected by the policy name):
-	 *   ECT        : proposed policy (cheapest safely-on-time tier, else fastest)
-	 *   ECT_GREEDY : ablation - always the candidate with the smallest ECT
-	 *   ECT_AVG    : ablation - task length / data sizes unknown; uses the
-	 *                application's average values from applications.xml
-	 *   ECT_FB     : ECT + online feedback correction: the mean estimation
-	 *                error (actual - estimated) of completed tasks is learned
-	 *                per tier (EWMA) and added to future estimates
-	 *   ECT_AC     : ECT + admission control (without feedback correction)
-	 *   ECT_FB_AC  : ECT_FB + admission control: a task whose best corrected
-	 *                estimate already misses its deadline is dropped at once
+	 *   ECT        : proposed policy = estimate-based tier/VM selection
+	 *                + online feedback correction (the mean estimation error,
+	 *                actual - estimated, of completed tasks is learned per tier
+	 *                with an EWMA and added to future estimates)
+	 *                + admission control (a task whose best corrected estimate
+	 *                already misses its deadline is dropped at once)
+	 *   Ablations (each removes one ingredient of ECT):
+	 *   ECT_BASIC  : neither feedback correction nor admission control
+	 *   ECT_NO_FB  : without feedback correction
+	 *   ECT_NO_AC  : without admission control
+	 *   ECT_GREEDY : always the candidate with the smallest ECT (no tier preference)
+	 *   ECT_AVG    : task length / data sizes unknown; uses the application's
+	 *                average values from applications.xml
 	 */
 	private boolean ectPolicy;
 	private boolean ectGreedy;
@@ -95,7 +101,7 @@ public class DeadlineEdgeOrchestrator extends EdgeOrchestrator {
 	/** Weight of a new sample in the EWMA of the estimation error. */
 	public static final double FEEDBACK_WEIGHT = 0.02;
 
-	/** Learned estimation error (seconds) per tier rank, added to raw estimates (ECT_FB*). */
+	/** Learned estimation error (seconds) per tier rank, added to raw estimates (all variants except ECT_BASIC / ECT_NO_FB). */
 	private final double[] correction = new double[3];
 
 	/** Decisions waiting for feedback: task id -> {submitTime, rawEstimate, tierRank}. */
@@ -138,12 +144,12 @@ public class DeadlineEdgeOrchestrator extends EdgeOrchestrator {
 		ectDecisions.clear();
 		pendingTasks.clear();
 
-		ectPolicy = policy.equals("ECT") || policy.equals("ECT_GREEDY") || policy.equals("ECT_AVG")
-				|| policy.equals("ECT_FB") || policy.equals("ECT_FB_AC") || policy.equals("ECT_AC");
+		ectPolicy = policy.equals("ECT") || policy.equals("ECT_BASIC") || policy.equals("ECT_NO_FB")
+				|| policy.equals("ECT_NO_AC") || policy.equals("ECT_GREEDY") || policy.equals("ECT_AVG");
 		ectGreedy = policy.equals("ECT_GREEDY");
 		ectAverageProfile = policy.equals("ECT_AVG");
-		ectFeedback = policy.equals("ECT_FB") || policy.equals("ECT_FB_AC");
-		ectAdmissionControl = policy.equals("ECT_FB_AC") || policy.equals("ECT_AC");
+		ectFeedback = ectPolicy && !policy.equals("ECT_BASIC") && !policy.equals("ECT_NO_FB");
+		ectAdmissionControl = ectPolicy && !policy.equals("ECT_BASIC") && !policy.equals("ECT_NO_AC");
 		java.util.Arrays.fill(correction, 0);
 		awaitingFeedback.clear();
 		lastFeedbackPurge = 0;

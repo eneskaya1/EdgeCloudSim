@@ -98,6 +98,15 @@ ECT = upload delay + execution time + download delay
   remote edge, then cloud), which saves MAN and WAN bandwidth for other tasks. Within
   a tier it picks the smallest ECT. If no candidate is safely on time, it
   picks the candidate with the smallest ECT.
+* **Online feedback correction:** when a task's result arrives, ECT compares the
+  actual service time with its estimate and keeps an exponentially weighted moving
+  average (weight 0.02) of the error per tier. This learned bias is added to all
+  later estimates for that tier. It covers effects the model does not see, e.g.
+  tasks that arrive later and slow down the running ones.
+* **Admission control:** if even the best corrected estimate misses the deadline,
+  the task is dropped at once instead of being offloaded. A task that would be late
+  anyway only adds load and makes other tasks late too. Dropped tasks count as
+  deadline misses.
 
 Assumption: like most offloading studies, ECT knows the length (MI) and data sizes
 of the task when it is created (e.g. from application profiling). The competitors
@@ -129,12 +138,21 @@ devices) combination in its own JVM and spreads the jobs over the CPU cores. Wit
 iteration every policy gets the same seed (`1000 + iteration`), so all policies are
 compared on the same workload. Finished jobs are skipped when the command is repeated.
 
+The final experiments (20 min simulation, 2 min warm-up, 10 iterations) were run with:
+
 ```
+# main comparison: proposed ECT vs. the competitors
 python scripts/deadline_app/run_experiments.py --name final --sim-time 20 --warmup 2 \
-    --devices 200 600 1000 1400 1800 --iterations 10 --parallel 7 \
+    --devices 200 500 800 1100 1400 1700 2000 --iterations 10 --parallel 7 \
     --policies ECT NETWORK_BASED UTILIZATION_BASED RANDOM
 
-python scripts/deadline_app/python/summarize.py scripts/deadline_app/output/final --csv summary.csv
+# ablation: ECT without feedback, without both mechanisms, without task-size knowledge
+python scripts/deadline_app/run_experiments.py --name final --sim-time 20 --warmup 2 \
+    --devices 800 1400 2000 --iterations 10 --parallel 7 \
+    --policies ECT_NO_FB ECT_BASIC ECT_AVG
+
+python scripts/deadline_app/python/summarize.py scripts/deadline_app/output/final \
+    --csv scripts/deadline_app/results/final_summary.csv
 ```
 
 `--tag` and `--java-opt` let you run variants side by side, e.g.
@@ -144,13 +162,15 @@ and tier shares (`--app` selects a single application).
 
 ### ECT Variants (ablation)
 
+Each variant removes one ingredient of the proposed `ECT`:
+
 | Policy | Difference from `ECT` |
 | --- | --- |
+| `ECT_BASIC` | Neither feedback correction nor admission control (estimate-based selection only). |
+| `ECT_NO_FB` | No feedback correction (admission control only). |
+| `ECT_NO_AC` | No admission control (feedback correction only). |
 | `ECT_GREEDY` | Ignores the tier preference: always picks the candidate with the smallest ECT. |
 | `ECT_AVG` | Does not know the task's actual length / data sizes; uses the application's average values. |
-| `ECT_FB` | Online feedback correction: learns the mean estimation error (actual - estimated) of completed tasks per tier (EWMA, weight 0.02) and adds it to future estimates. |
-| `ECT_AC` | Admission control: if even the best estimate misses the deadline, the task is dropped immediately instead of loading the system. |
-| `ECT_FB_AC` | Feedback correction + admission control. |
 
 The safety margin (default 0.8) can be changed with `-Dect.margin=<value>`.
 Tasks dropped by admission control are counted in the `dropped` column of the
@@ -160,27 +180,84 @@ as VM-capacity rejections.
 ### Tuning Results
 
 Short runs (5 min simulation, 1 min warm-up, 2 iterations, seeds 1001-1002); full
-table in `scripts/deadline_app/results/tuning_summary.txt`. On-time rate, ALL_APPS:
+table in `scripts/deadline_app/results/tuning_summary.txt`. The tuning was done before
+the final naming: there, `ECT` is today's `ECT_BASIC`, `ECT_AC` is `ECT_NO_FB`,
+`ECT_FB` is `ECT_NO_AC`, `ECT_FB_AC` is today's `ECT`, and `ECT_GREEDY` / `ECT_AVG`
+were built on `ECT_BASIC`. The table below uses the final names. On-time rate, ALL_APPS:
 
 | Policy | 400 devices | 1200 devices | 2000 devices |
 | --- | --- | --- | --- |
 | NETWORK_BASED | 78.1% | 68.9% | 40.9% |
 | UTILIZATION_BASED | 80.3% | 44.0% | 21.7% |
 | RANDOM | 83.8% | 54.7% | 33.9% |
-| ECT (margin 0.6 / 0.8 / 1.0) | 97.8 / 97.9 / 98.0% | 95.2 / 95.9 / 94.2% | 53.5 / 54.5 / 51.2% |
-| ECT_GREEDY | 97.4% | 92.8% | 52.9% |
-| ECT_AVG | 84.3% | 72.4% | 16.8% |
-| ECT_FB | 97.9% | 95.8% | 49.3% |
-| ECT_AC | 98.0% | 96.4% | 88.5% (5.2% dropped) |
-| ECT_FB_AC | 98.0% | 96.4% | 91.0% (5.7% dropped) |
+| ECT_BASIC (margin 0.6 / 0.8 / 1.0) | 97.8 / 97.9 / 98.0% | 95.2 / 95.9 / 94.2% | 53.5 / 54.5 / 51.2% |
+| ECT_BASIC, greedy | 97.4% | 92.8% | 52.9% |
+| ECT_BASIC, average task profile | 84.3% | 72.4% | 16.8% |
+| ECT_NO_AC | 97.9% | 95.8% | 49.3% |
+| ECT_NO_FB | 98.0% | 96.4% | 88.5% (5.2% dropped) |
+| **ECT** | **98.0%** | **96.4%** | **91.0%** (5.7% dropped) |
 
 Observations:
 * The safety margin hardly matters (0.8 kept). Preferring the cheapest tier helps a
   little over pure greedy at medium load and uses much less cloud/MAN bandwidth.
 * Knowing the actual task size is essential: `ECT_AVG` is worse than the competitors
   under high load.
-* Under overload, plain ECT's estimates become optimistic (+1.2 s), because tasks
+* Under overload, `ECT_BASIC`'s estimates become optimistic (+1.2 s), because tasks
   arriving later slow down running ones. Admission control prevents this overload
   collapse: by dropping about 5% of hopeless tasks it keeps the estimation error at
-  0.13 s and raises the on-time rate from 54% to 91%. Feedback correction alone does
+  0.13 s and raises the on-time rate from 54% to 91%. Both mechanisms were therefore
+  added to the proposed `ECT`. Feedback correction alone does
   not help, but it adds a little on top of admission control.
+
+## Final Results
+
+20 min simulation, 2 min warm-up, 10 iterations (seeds 1001-1010, identical
+workloads for all policies). Mean over iterations; the 95% confidence intervals
+are below +/-0.3 points for ECT and below +/-2.5 points for the competitors. Full
+tables (all metrics, per application) are in `scripts/deadline_app/results/final_summary.txt`
+and `final_summary.csv`.
+
+On-time rate, ALL_APPS:
+
+| Devices | ECT | NETWORK_BASED | RANDOM | UTILIZATION_BASED |
+| --- | --- | --- | --- | --- |
+| 200 | **98.5%** | 83.1% | 86.9% | 83.0% |
+| 500 | **98.0%** | 76.0% | 79.1% | 78.9% |
+| 800 | **97.4%** | 73.4% | 62.8% | 72.4% |
+| 1100 | **96.5%** | 71.4% | 54.7% | 54.0% |
+| 1400 | **95.2%** | 68.0% | 50.0% | 32.0% |
+| 1700 | **93.1%** | 59.5% | 44.5% | 27.2% |
+| 2000 | **90.6%** | 43.3% | 37.5% | 22.8% |
+
+At 2000 devices, per application: AR 88.5% (best competitor 40.0%), Health 93.7%
+(41.9%), Infotainment 95.5% (57.2%).
+
+* ECT keeps the average service time at 0.76-1.06 s (p95 below 2.5 s); the
+  competitors reach 1.2-7.3 s on average (p95 up to 24 s).
+* ECT serves about 80% of the tasks on the local edge server and uses the MAN for
+  only 0-7%; the competitors send most edge tasks over the MAN to a remote server.
+* The mean absolute estimation error of ECT is 0.01-0.16 s.
+* Trade-off: admission control drops 1-6% of the tasks (counted as misses). ECT's
+  failure rate (1.4-6.3%) is therefore higher than NETWORK_BASED's (0.6-2.8%), but
+  far below RANDOM (up to 36%) and UTILIZATION_BASED (up to 25%).
+
+### Ablation
+
+On-time rate, ALL_APPS:
+
+| Policy | 800 devices | 1400 devices | 2000 devices |
+| --- | --- | --- | --- |
+| **ECT** | **97.4%** | **95.2%** | **90.6%** |
+| ECT_NO_FB (no feedback correction) | 97.4% | 94.8% | 87.4% |
+| ECT_BASIC (no feedback, no admission control) | 97.2% | 93.4% | 59.4% |
+| ECT_AVG (average task profile instead of the actual task) | 66.2% | 36.0% | 30.1% |
+
+* The estimate-based selection alone (`ECT_BASIC`) is already much better than the
+  competitors up to 1400 devices, but it collapses under overload.
+* Admission control is what keeps ECT stable under overload (+28 points at 2000
+  devices); feedback correction adds about 3 more points at 2000 devices.
+* Knowing the actual task size is essential. With average values the estimates are
+  off by about 1.2 s. The feedback correction then learns a large bias, and
+  admission control drops many tasks (16-58%). The results also vary strongly
+  between iterations: at 800 devices some runs keep the tasks at the edge, others
+  move almost all of them to the cloud.
