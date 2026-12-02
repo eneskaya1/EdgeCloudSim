@@ -261,3 +261,22 @@ On-time rate, ALL_APPS:
   admission control drops many tasks (16-58%). The results also vary strongly
   between iterations: at 800 devices some runs keep the tasks at the edge, others
   move almost all of them to the cloud.
+
+### Figures
+
+Generated from `final_summary.csv` with
+`python scripts/deadline_app/python/plot_results.py` (needs matplotlib); PNG and PDF
+versions are in `scripts/deadline_app/results/figures/`.
+
+| Figure | Content |
+| --- | --- |
+| `fig1_on_time` | On-time rate vs. number of devices (ECT vs. competitors) |
+| `fig2_service_time` | Average service time of completed tasks |
+| `fig3_failed` | Share of tasks not completed (rejected, failed, dropped) |
+| `fig4_on_time_per_app` | On-time rate per application |
+| `fig5_tier_distribution` | Share of tasks executed on local edge / remote edge / cloud (800 and 2000 devices) |
+| `fig6_ablation_on_time` | Ablation: on-time rate of the ECT variants |
+| `fig7_ablation_estimation_error` | Ablation: mean absolute estimation error of the ECT variants |
+
+![On-time rate](../../../../../../scripts/deadline_app/results/figures/fig1_on_time.png)
+![Ablation](../../../../../../scripts/deadline_app/results/figures/fig6_ablation_on_time.png)
